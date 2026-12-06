@@ -61,7 +61,16 @@
   background: #fff;
   border: 2.5px solid var(--color-wire-blue);
   border-radius: 50%;
+  /* A white ring and a soft shadow keep it visible on any picture (a blue one too). */
+  box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(29, 28, 40, 0.45);
   cursor: crosshair;
+  transition: scale 120ms ease, box-shadow 120ms ease;
+}
+/* Hovered in the Card panel's list of points. */
+.react-flow__handle.link-point.is-marked {
+  scale: 1.5;
+  background: var(--color-wire-blue);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 6px rgba(67, 83, 255, 0.35);
 }
 
 .react-flow__handle {

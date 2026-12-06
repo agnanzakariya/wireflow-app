@@ -1,6 +1,6 @@
 "use client";
 
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import { useEffect, useRef, useState } from "react";
 import { cardSize, cardWidth, nearestSide, SIDES, type CardData, type Side } from "@/lib/diagram/model";
 import { useStore } from "./store-context";
@@ -38,6 +38,15 @@ export default function FlowNode({ id, data, selected }: NodeProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const showHeader = d.showHeader !== false;
+
+  // React Flow measures a node's handles when the node changes size. A link
+  // point added, removed or moved (by a crop) leaves the size as it is, so ask
+  // for a new measurement; until then a drag from a new point connects nothing.
+  const updateNodeInternals = useUpdateNodeInternals();
+  const pointsKey = d.points?.map((p) => `${p.id}:${p.x}:${p.y}`).join("|") ?? "";
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, pointsKey, updateNodeInternals]);
 
   // Double-click the picture to put a link point there (a connection can then
   // start or end at it); double-click a point to remove it. A native listener,
@@ -130,14 +139,14 @@ export default function FlowNode({ id, data, selected }: NodeProps) {
           width={imgWidth(d)}
           height={imgHeight(d)}
         />
-        {d.points?.map((p) => (
+        {d.points?.map((p, i) => (
           <Handle
             key={p.id}
             id={p.id}
             type="source"
             position={SIDE_POSITION[nearestSide(p)]}
             data-point={p.id}
-            title="Drag to connect - double-click to remove the point"
+            title={`Point ${i + 1} - drag to connect, double-click to remove`}
             className="link-point"
             style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
           />
