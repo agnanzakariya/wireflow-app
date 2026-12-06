@@ -4,9 +4,10 @@
 // it to write (Enter adds a line; Ctrl/Cmd + Enter or a click elsewhere saves,
 // Escape cancels); drag its corners or edges when selected to resize it. The Note
 // panel edits the text too. A new, empty note opens for typing.
-import { Handle, NodeResizer, Position, type NodeProps } from "@xyflow/react";
+import { NodeResizer, type NodeProps } from "@xyflow/react";
 import { useEffect, useRef, useState } from "react";
 import { NOTE_BOUNDS, type NoteNode as NoteNodeType } from "@/lib/diagram/model";
+import { SideHandles } from "./flow-node";
 import { useStore } from "./store-context";
 
 export default function NoteNode({ id, data, selected }: NodeProps<NoteNodeType>) {
@@ -47,8 +48,7 @@ export default function NoteNode({ id, data, selected }: NodeProps<NoteNodeType>
         lineStyle={{ borderColor: "transparent" }}
         handleStyle={{ width: 8, height: 8, borderRadius: 2, background: "#fff", border: "1.5px solid #4353ff" }}
       />
-      <Handle type="target" position={Position.Top} />
-      <Handle type="source" position={Position.Bottom} />
+      <SideHandles />
       {editing ? (
         <textarea
           ref={input}

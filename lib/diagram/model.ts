@@ -20,12 +20,17 @@
 // Version 4 adds project stages to the settings (#84): cost lines that aren't
 // screens, such as design or QA. An editor that knows only version 3 would
 // drop them when it saves, so it sees version 4 data as newer.
+//
+// Version 5 adds connection points: every card and note has a handle on each
+// side (top, right, bottom, left), a card can have link points anywhere on its
+// picture (data.points), and an edge names the handles it joins (sourceHandle,
+// targetHandle). An edge stored without them joins bottom to top, as before.
 import type { Edge, Node } from "@xyflow/react";
 import graphicSizes from "@/lib/graphic-sizes.json";
 import { graphicById, type Graphic } from "@/lib/graphics";
 
 export const STORAGE_KEY = "wireflow-flow-v1";
-export const DIAGRAM_VERSION = 4;
+export const DIAGRAM_VERSION = 5;
 
 // The same fields flow-node.tsx has always used. A card that shows the user's
 // own image (graphicId OWN_IMAGE) has it in `src` as a data URL, and its
@@ -39,7 +44,32 @@ export type CardData = {
   ratio?: number;
   /** Hours to make this screen (#84); none if not estimated. */
   estimate?: number;
+  /** Link points on the picture, where connections can start or end. */
+  points?: LinkPoint[];
 };
+
+// Connection points. Every card and note has a handle on each side; a card can
+// also have link points anywhere on its picture (x and y from 0 to 1 across it),
+// so a connection can leave from a button in a screenshot. An edge whose handle
+// is gone (a removed or cropped-away point) falls back to the side handles.
+export const SIDES = ["top", "right", "bottom", "left"] as const;
+export type Side = (typeof SIDES)[number];
+export const DEFAULT_SOURCE_HANDLE: Side = "bottom";
+export const DEFAULT_TARGET_HANDLE: Side = "top";
+export type LinkPoint = { id: string; x: number; y: number };
+export const MAX_POINTS = 50;
+export const POINT_ID_RE = /^p-[\w-]{1,40}$/;
+export const newPointId = () => `p-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+/**
+ * The way a connection leaves a link point: sideways, toward the nearer edge,
+ * as flows usually read (a button links to the next screen beside it). Only a
+ * point right at the top or bottom edge leaves up or down.
+ */
+export function nearestSide({ x, y }: Pick<LinkPoint, "x" | "y">): Side {
+  if (y < 0.04) return "top";
+  if (y > 0.96) return "bottom";
+  return x < 0.5 ? "left" : "right";
+}
 export type GroupData = { label: string };
 export type NoteData = { text: string };
 
@@ -154,7 +184,8 @@ export function makeImageCard(src: string, ratio: number, label: string, positio
     id: newCardId(OWN_IMAGE),
     type: "flow",
     position,
-    data: { graphicId: OWN_IMAGE, src, label, headerText: label, showHeader: true, ratio: imageRatio(ratio) },
+    // Just the picture: no header until the user shows it (H).
+    data: { graphicId: OWN_IMAGE, src, label, headerText: label, showHeader: false, ratio: imageRatio(ratio) },
   };
 }
 

@@ -5,9 +5,11 @@
 // sits. Double-click and H still work on the card itself. The field follows
 // undo and redo; while it is being edited it is only overwritten when the
 // stored header itself changes. The optional estimate (#84) works the same way.
+import { Crop, MousePointerClick } from "lucide-react";
 import { useState } from "react";
 import { formatCost } from "@/lib/diagram/estimate";
-import { DEFAULT_CURRENCY, MAX_ESTIMATE, type CardNode } from "@/lib/diagram/model";
+import { DEFAULT_CURRENCY, isOwnImage, MAX_ESTIMATE, type CardNode } from "@/lib/diagram/model";
+import CropDialog from "./crop-dialog";
 import { PANEL_CLASS } from "./panel";
 import { useStore, useStoreState } from "./store-context";
 
@@ -39,6 +41,8 @@ export default function CardPanel({ card }: { card: CardNode }) {
     else setHours(estimate);
   };
   const rate = settings?.hourlyRate;
+  const [cropping, setCropping] = useState(false);
+  const points = card.data.points?.length ?? 0;
 
   return (
     <aside
@@ -47,6 +51,41 @@ export default function CardPanel({ card }: { card: CardNode }) {
     >
       <h3 className="text-sm font-bold text-ink">Card</h3>
       <p className="mt-1 text-[11px] text-ink-soft">{card.data.label}</p>
+      {isOwnImage(card.data) && (
+        <button
+          onClick={() => setCropping(true)}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-wire-blue ring-1 ring-wire-blue/40 transition hover:bg-wire-lavender"
+        >
+          <Crop size={14} aria-hidden />
+          Crop image
+        </button>
+      )}
+      {cropping && (
+        <CropDialog
+          src={card.data.src}
+          label={card.data.label}
+          onClose={() => setCropping(false)}
+          onApply={(crop) => {
+            store.cropImage(card.id, crop);
+            setCropping(false);
+          }}
+        />
+      )}
+      <div className="mt-3 rounded-md bg-wire-canvas px-2.5 py-2 text-[11px] text-ink-soft">
+        <p className="flex items-center gap-1.5 font-semibold text-ink">
+          <MousePointerClick size={13} aria-hidden />
+          Link points: {points}
+        </p>
+        <p className="mt-1">
+          Double-click the picture where a connection should start, such as a button, then drag from the point.
+          Double-click a point to remove it.
+        </p>
+        {points > 0 && (
+          <button onClick={() => store.removePoints(card.id)} className="mt-1.5 font-semibold text-rose-600 hover:underline">
+            Remove all points
+          </button>
+        )}
+      </div>
       <label className="mt-3 block text-[11px] font-semibold text-ink-soft">
         Header
         <input

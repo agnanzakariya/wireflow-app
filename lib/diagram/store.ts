@@ -43,6 +43,10 @@ import {
   setEstimate,
   setNoteText,
   setParents,
+  addPoint,
+  cropImage,
+  removePoints,
+  type CropRect,
   toggleHeaders,
   ungroupItem,
   updateEdge,
@@ -218,7 +222,8 @@ export function createDiagramStore({ initial, save, history: restored }: StoreOp
       commit({ edges: applyEdgeChanges(changes, state.edges) });
     },
     onConnect(c: Connection) {
-      if (isValidConnection(c)) commit({ edges: addEdge({ ...c, markerEnd: { type: ARROW } }, state.edges) });
+      // New connections are rounded polylines, the usual way to draw a flow.
+      if (isValidConnection(c)) commit({ edges: addEdge({ ...c, type: "smoothstep", markerEnd: { type: ARROW } }, state.edges) });
     },
 
     /** Add a card at a canvas position; dropped inside a group's frame, it joins that group (#81). */
@@ -312,6 +317,18 @@ export function createDiagramStore({ initial, save, history: restored }: StoreOp
     },
     setHeaderText(id: string, value: string) {
       apply((d) => setHeaderText(d, id, value));
+    },
+    /** Add a link point on a card's picture (x, y from 0 to 1). */
+    addPoint(id: string, at: { x: number; y: number }) {
+      apply((d) => addPoint(d, id, at));
+    },
+    /** Remove link points from a card (all of them without ids). */
+    removePoints(id: string, pointIds?: string[]) {
+      apply((d) => removePoints(d, id, pointIds));
+    },
+    /** Replace a card's picture with a cropped one: one undo step. */
+    cropImage(id: string, crop: { src: string; ratio: number; rect: CropRect }) {
+      apply((d) => cropImage(d, id, crop));
     },
     /** A card's estimate in hours (null: none). */
     setEstimate(id: string, hours: number | null) {
