@@ -8,7 +8,7 @@
 //
 // Development: run `npm run dev`, then `npm run desktop:dev`, which sets
 // WIREFLOW_DEV_URL and loads the dev server instead of starting one.
-import { app, BrowserWindow, dialog, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, dialog, session, shell, utilityProcess } from "electron";
 import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
@@ -144,6 +144,11 @@ function createWindow(base) {
 
 async function start() {
   try {
+    // The web app's offline worker (public/sw.js) would keep showing the build
+    // it cached until the user accepts an update; the desktop app always has
+    // its own server, so drop the worker and its cache on every launch. The
+    // diagram (localStorage) and the gallery (IndexedDB) are not touched.
+    await session.defaultSession.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
     const base = DEV_URL ?? (await startServer());
     createWindow(base);
   } catch (err) {
