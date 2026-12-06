@@ -7,8 +7,11 @@ import {
   isGroup,
   isNote,
   MAX_NOTE_TEXT,
+  MAX_POINTS,
   newCardId,
+  newPointId,
   newId,
+  type CardData,
   type Diagram,
   type DiagramEdge,
   type DiagramNode,
@@ -230,6 +233,54 @@ export function setEstimate(d: Diagram, id: string, hours: number | null): Diagr
       const data = { ...n.data };
       if (hours === null) delete data.estimate;
       else data.estimate = hours;
+      return { ...n, data };
+    }),
+    edges: d.edges,
+  };
+}
+
+// Link points on a card's picture (model.ts): add one at x, y (0 to 1 across
+// the picture), remove one, or remove them all. Connections from a removed
+// point move to the card's side handles (rules.ts).
+export function addPoint(d: Diagram, id: string, at: { x: number; y: number }, pointId = newPointId()): Diagram {
+  return {
+    nodes: d.nodes.map((n): DiagramNode => {
+      if (n.id !== id || !isCard(n) || (n.data.points?.length ?? 0) >= MAX_POINTS) return n;
+      const clamp = (v: number) => Math.min(1, Math.max(0, v));
+      return { ...n, data: { ...n.data, points: [...(n.data.points ?? []), { id: pointId, x: clamp(at.x), y: clamp(at.y) }] } };
+    }),
+    edges: d.edges,
+  };
+}
+
+export function removePoints(d: Diagram, id: string, pointIds?: string[]): Diagram {
+  return {
+    nodes: d.nodes.map((n): DiagramNode => {
+      if (n.id !== id || !isCard(n) || !n.data.points) return n;
+      const points = pointIds ? n.data.points.filter((p) => !pointIds.includes(p.id)) : [];
+      const data: CardData = { ...n.data, points };
+      if (!points.length) delete data.points;
+      return { ...n, data };
+    }),
+    edges: d.edges,
+  };
+}
+
+/** The part of a picture that a crop keeps, from 0 to 1 across it. */
+export type CropRect = { x: number; y: number; w: number; h: number };
+
+// A card's picture cropped: the new image and its ratio, and its link points
+// moved with the picture (points outside the crop are removed).
+export function cropImage(d: Diagram, id: string, crop: { src: string; ratio: number; rect: CropRect }): Diagram {
+  const { rect } = crop;
+  return {
+    nodes: d.nodes.map((n): DiagramNode => {
+      if (n.id !== id || !isCard(n)) return n;
+      const points = (n.data.points ?? [])
+        .map((p) => ({ id: p.id, x: (p.x - rect.x) / rect.w, y: (p.y - rect.y) / rect.h }))
+        .filter((p) => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
+      const data: CardData = { ...n.data, src: crop.src, ratio: crop.ratio, points };
+      if (!points.length) delete data.points;
       return { ...n, data };
     }),
     edges: d.edges,

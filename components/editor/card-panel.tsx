@@ -5,9 +5,11 @@
 // sits. Double-click and H still work on the card itself. The field follows
 // undo and redo; while it is being edited it is only overwritten when the
 // stored header itself changes. The optional estimate (#84) works the same way.
+import { Crop, MousePointerClick, X } from "lucide-react";
 import { useState } from "react";
 import { formatCost } from "@/lib/diagram/estimate";
-import { DEFAULT_CURRENCY, MAX_ESTIMATE, type CardNode } from "@/lib/diagram/model";
+import { DEFAULT_CURRENCY, isOwnImage, MAX_ESTIMATE, type CardNode } from "@/lib/diagram/model";
+import CropDialog from "./crop-dialog";
 import { PANEL_CLASS } from "./panel";
 import { useStore, useStoreState } from "./store-context";
 
@@ -25,7 +27,7 @@ function useDraft(value: string) {
 
 export default function CardPanel({ card }: { card: CardNode }) {
   const store = useStore();
-  const { settings } = useStoreState(store);
+  const { settings, edges } = useStoreState(store);
   const header = card.data.headerText ?? card.data.label;
   const shown = card.data.showHeader !== false;
   const [draft, setDraft] = useDraft(header);
@@ -39,6 +41,16 @@ export default function CardPanel({ card }: { card: CardNode }) {
     else setHours(estimate);
   };
   const rate = settings?.hourlyRate;
+  const [cropping, setCropping] = useState(false);
+  const points = card.data.points ?? [];
+  // How many connections start or end at a point.
+  const linked = (pointId: string) =>
+    edges.filter(
+      (e) => (e.source === card.id && e.sourceHandle === pointId) || (e.target === card.id && e.targetHandle === pointId)
+    ).length;
+  // Hovering a point in the list marks it on the canvas, so the list and the picture match up.
+  const mark = (pointId: string, on: boolean) =>
+    document.querySelector(`.react-flow__node[data-id="${CSS.escape(card.id)}"] [data-point="${CSS.escape(pointId)}"]`)?.classList.toggle("is-marked", on);
 
   return (
     <aside
@@ -47,6 +59,75 @@ export default function CardPanel({ card }: { card: CardNode }) {
     >
       <h3 className="text-sm font-bold text-ink">Card</h3>
       <p className="mt-1 text-[11px] text-ink-soft">{card.data.label}</p>
+      {isOwnImage(card.data) && (
+        <button
+          onClick={() => setCropping(true)}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-wire-blue ring-1 ring-wire-blue/40 transition hover:bg-wire-lavender"
+        >
+          <Crop size={14} aria-hidden />
+          Crop image
+        </button>
+      )}
+      {cropping && (
+        <CropDialog
+          src={card.data.src}
+          label={card.data.label}
+          onClose={() => setCropping(false)}
+          onApply={(crop) => {
+            store.cropImage(card.id, crop);
+            setCropping(false);
+          }}
+        />
+      )}
+      <div className="mt-3 rounded-md bg-wire-canvas px-2.5 py-2 text-[11px] text-ink-soft">
+        <p className="flex items-center gap-1.5 font-semibold text-ink">
+          <MousePointerClick size={13} aria-hidden />
+          Link points: {points.length}
+        </p>
+        <p className="mt-1">
+          Double-click the picture where a connection should start, such as a button, then drag from the point.
+          Double-click a point to remove it.
+        </p>
+        {points.length > 0 && (
+          <ul className="mt-2 space-y-1" aria-label="Link points">
+            {points.map((p, i) => {
+              const n = linked(p.id);
+              return (
+                <li
+                  key={p.id}
+                  onMouseEnter={() => mark(p.id, true)}
+                  onMouseLeave={() => mark(p.id, false)}
+                  className="flex items-center gap-2 rounded bg-white px-2 py-1 ring-1 ring-wire-border"
+                >
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 border-wire-blue text-[9px] font-bold text-wire-blue">
+                    {i + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-ink">
+                    Point {i + 1}
+                    <span className="text-ink-soft"> · {n === 0 ? "not connected" : `${n} ${n === 1 ? "connection" : "connections"}`}</span>
+                  </span>
+                  <button
+                    onClick={() => {
+                      mark(p.id, false);
+                      store.removePoints(card.id, [p.id]);
+                    }}
+                    aria-label={`Remove point ${i + 1}`}
+                    title={n ? "Remove this point (its connections move to the card's sides)" : "Remove this point"}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-soft transition hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {points.length > 1 && (
+          <button onClick={() => store.removePoints(card.id)} className="mt-1.5 font-semibold text-rose-600 hover:underline">
+            Remove all points
+          </button>
+        )}
+      </div>
       <label className="mt-3 block text-[11px] font-semibold text-ink-soft">
         Header
         <input

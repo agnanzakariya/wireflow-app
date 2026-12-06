@@ -39,7 +39,14 @@ import {
   NOTE_BOUNDS,
   OWN_IMAGE,
   NOTE_SIZE,
+  MAX_POINTS,
+  POINT_ID_RE,
+  SIDES,
+  DEFAULT_SOURCE_HANDLE,
+  DEFAULT_TARGET_HANDLE,
+  isCard,
   isConnectable,
+  type LinkPoint,
   isGroup,
   type CardNode, type Diagram, type DiagramEdge, type DiagramNode, type DiagramSettings, type GroupNode, type NoteNode, type Stage } from "./model";
 
@@ -93,6 +100,21 @@ function position(v: unknown) {
   return isObject(v) && isNum(v.x) && isNum(v.y) ? { x: v.x, y: v.y } : undefined;
 }
 
+// A card's link points: at most MAX_POINTS, each with its own id, on the picture.
+function points(v: unknown): { points?: LinkPoint[] } {
+  if (!Array.isArray(v)) return {};
+  const ids = new Set<string>();
+  const kept: LinkPoint[] = [];
+  for (const p of v) {
+    if (!isObject(p) || typeof p.id !== "string" || !POINT_ID_RE.test(p.id) || ids.has(p.id)) continue;
+    if (!within(p.x, 1) || !within(p.y, 1)) continue;
+    ids.add(p.id);
+    kept.push({ id: p.id, x: Math.round(p.x * 10000) / 10000, y: Math.round(p.y * 10000) / 10000 });
+    if (kept.length === MAX_POINTS) break;
+  }
+  return kept.length ? { points: kept } : {};
+}
+
 function card(raw: Obj, id: string): CardNode | undefined {
   const pos = position(raw.position);
   const data = raw.data;
@@ -113,6 +135,7 @@ function card(raw: Obj, id: string): CardNode | undefined {
       ...(headerText !== undefined && { headerText }),
       ...(typeof data.showHeader === "boolean" && { showHeader: data.showHeader }),
       ...estimate(data.estimate),
+      ...points(data.points),
     },
   };
 }
@@ -136,6 +159,7 @@ function imageCard(raw: Obj, id: string, pos: { x: number; y: number }, data: Ob
       ...(typeof data.showHeader === "boolean" && { showHeader: data.showHeader }),
       ratio: imageRatio(isNum(data.ratio) ? data.ratio : undefined),
       ...estimate(data.estimate),
+      ...points(data.points),
     },
   };
 }
@@ -193,6 +217,10 @@ function edge(raw: Obj, id: string): DiagramEdge | undefined {
     id,
     source: raw.source,
     target: raw.target,
+    // Checked against the nodes' handles in enforceRules; the defaults (bottom
+    // to top, as every edge was before handles had names) are never stored.
+    ...(isId(raw.sourceHandle) && raw.sourceHandle !== DEFAULT_SOURCE_HANDLE && { sourceHandle: raw.sourceHandle }),
+    ...(isId(raw.targetHandle) && raw.targetHandle !== DEFAULT_TARGET_HANDLE && { targetHandle: raw.targetHandle }),
     ...(type && { type }),
     markerEnd: color ? { type: ARROW, color } : { type: ARROW },
     ...(label && { label }),
@@ -250,8 +278,14 @@ export function enforceRules(input: unknown): { diagram: Diagram; dropped: Dropp
     .sort((a, b) => a.depth - b.depth || a.index - b.index)
     .map((o) => o.node);
 
-  // Groups have no handles, so a connection joins two cards or notes.
-  const nodeIds = new Set(nodes.filter(isConnectable).map((n) => n.id));
+  // Groups have no handles, so a connection joins two cards or notes. A handle
+  // the node doesn't have (a removed link point) becomes the default side.
+  const handles = new Map(
+    nodes
+      .filter(isConnectable)
+      .map((n) => [n.id, new Set<string>([...SIDES, ...(isCard(n) ? (n.data.points ?? []).map((p) => p.id) : [])])])
+  );
+  const nodeIds = new Set(handles.keys());
   const edges: DiagramEdge[] = [];
   for (const raw of rawEdges) {
     const id = isObject(raw) && isId(raw.id) && !ids.has(raw.id) ? raw.id : undefined;
@@ -260,6 +294,8 @@ export function enforceRules(input: unknown): { diagram: Diagram; dropped: Dropp
       dropped.edges++;
       continue;
     }
+    if (e.sourceHandle && !handles.get(e.source)!.has(e.sourceHandle)) delete e.sourceHandle;
+    if (e.targetHandle && !handles.get(e.target)!.has(e.targetHandle)) delete e.targetHandle;
     ids.add(e.id);
     edges.push(e);
   }

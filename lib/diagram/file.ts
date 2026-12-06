@@ -19,6 +19,7 @@
 //   "diagram": {nodes, edges, groups}} in G6's format, cards named by
 //   "<folder>/<file>" template keys;
 // - that app's plain G6 {nodes, edges, groups} (its localStorage["data"]).
+import { readGallery, type GalleryItem } from "../gallery";
 import { fromG6, legacyGraphic, type G6Diagram } from "./legacy";
 import { isCard, isOwnImage, OWN_IMAGE, type Diagram } from "./model";
 import { dropProto, enforceRules, enforceRulesOnLoad, type Dropped } from "./rules";
@@ -27,16 +28,21 @@ export const FILE_FORMAT = "wireflow";
 // 3: notes (#83), the user's own images (#86), estimates and settings (#84).
 // 4: project stages in the settings (#84).
 // Earlier files open unchanged.
-export const FILE_VERSION = 4;
+// 5: side handles and link points (model.ts).
+export const FILE_VERSION = 5;
 export const FILE_NAME = "wireflow.json";
-// Anything larger can't be a hand-made diagram and could hang the tab.
-export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+// A project file (Save) also holds the gallery: every uploaded image, each up to
+// MAX_IMAGE_CHARS (model.ts). The optional top-level `gallery` array needs no new
+// version: an editor that doesn't know it opens the diagram and ignores it.
+export const PROJECT_FILE_NAME = "wireflow-project.json";
+// Anything larger can't be a Wireflow project and could hang the tab.
+export const MAX_FILE_BYTES = 200 * 1024 * 1024;
 export const MAX_NODES = 2000;
 export const MAX_EDGES = 5000;
 
 export class DiagramFileError extends Error {}
 
-export function serializeFile(diagram: Diagram): string {
+export function serializeFile(diagram: Diagram, gallery?: GalleryItem[]): string {
   const { nodes, edges, settings } = enforceRules(diagram).diagram;
   const fileNodes = nodes.map((n) => {
     if (!isCard(n) || isOwnImage(n.data)) return n;
@@ -45,7 +51,12 @@ export function serializeFile(diagram: Diagram): string {
     return { ...n, data };
   });
   return JSON.stringify(
-    { format: FILE_FORMAT, version: FILE_VERSION, diagram: { nodes: fileNodes, edges, ...(settings && { settings }) } },
+    {
+      format: FILE_FORMAT,
+      version: FILE_VERSION,
+      diagram: { nodes: fileNodes, edges, ...(settings && { settings }) },
+      ...(gallery && { gallery: gallery.map(({ id, name, src, ratio, addedAt }) => ({ id, name, src, ratio, addedAt })) }),
+    },
     null,
     2
   );
@@ -154,6 +165,8 @@ export type Opened = {
   diagram: Diagram;
   /** What the rules dropped (connections with a missing end). */
   dropped: Dropped;
+  /** A project file's gallery; none in a file without one (Export JSON, earlier files). */
+  gallery?: { items: GalleryItem[]; skipped: number };
 };
 
 /**
@@ -172,17 +185,23 @@ export function parseFile(text: string): Opened {
 
   let diagram = json;
   let legacy: boolean | undefined;
+  let gallery: Opened["gallery"];
   if (isObject(json) && "format" in json) {
     check(json.format === FILE_FORMAT, "It isn't a Wireflow file.");
     check(Number.isInteger(json.version) && (json.version as number) >= 1, "It has an unknown file version.");
     check((json.version as number) <= FILE_VERSION, "It was saved by a newer version of Wireflow.");
     diagram = json.diagram;
     legacy = json.version === 1;
+    if ("gallery" in json) {
+      check(Array.isArray(json.gallery), "Its gallery isn't a list of images.");
+      gallery = readGallery(json.gallery);
+    }
   }
   check(isObject(diagram) && Array.isArray(diagram.nodes), "It doesn't contain a Wireflow diagram.");
   // Without a version, tell the two plain formats apart by how nodes are placed.
   legacy ??=
     "groups" in diagram || (diagram.nodes as unknown[]).some((n) => isObject(n) && !("position" in n) && "x" in n);
 
-  return enforceRulesOnLoad(legacy ? fromG6(parseG6(diagram)) : parseCurrent(diagram));
+  const opened: Opened = enforceRulesOnLoad(legacy ? fromG6(parseG6(diagram)) : parseCurrent(diagram));
+  return gallery ? { ...opened, gallery } : opened;
 }

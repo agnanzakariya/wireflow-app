@@ -2,6 +2,9 @@
   "name": "nextapp",
   "version": "0.1.0",
   "private": true,
+  "description": "Wireflow - wireframe and user-flow editor",
+  "author": "Wireflow",
+  "main": "electron/main.mjs",
   "scripts": {
     "dev": "next dev",
     "build": "next build && node scripts/build-sw.mjs",
@@ -11,7 +14,11 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "desktop:build": "npm run build && node scripts/prepare-desktop.mjs",
+    "desktop": "electron .",
+    "desktop:dev": "node -e \"process.env.WIREFLOW_DEV_URL='http://localhost:3000';require('child_process').spawn(require('electron'),['.'],{stdio:'inherit',env:process.env}).on('exit',c=>process.exit(c))\"",
+    "desktop:dist": "npm run desktop:build && electron-builder"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.128.0",
@@ -36,6 +43,8 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "esbuild": "0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.8",
@@ -51,5 +60,57 @@
   },
   "engines": {
     "node": ">=20.9.0"
+  },
+  "build": {
+    "appId": "co.wireflow.desktop",
+    "productName": "Wireflow",
+    "directories": {
+      "output": "dist/release"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/desktop-server",
+        "to": "server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "dist/desktop-server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "public/icon-512.png"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "public/icon-512.png",
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "public/icon-512.png",
+      "category": "Graphics"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }

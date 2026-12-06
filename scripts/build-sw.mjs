@@ -4,8 +4,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../", import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows .pathname is "/D:/...", not a usable path.
+const root = fileURLToPath(new URL("../", import.meta.url));
 const out = join(root, "public/sw.js");
 
 if (process.env.NEXT_PUBLIC_OFFLINE === "off") {

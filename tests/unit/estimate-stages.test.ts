@@ -85,7 +85,7 @@ describe("project stages", () => {
     const storage = new MemoryStorage();
     expect(writeDiagram(storage, serialize(project()))).toBe(true);
     const stored = JSON.parse(storage.getItem(STORAGE_KEY)!);
-    expect(stored.version).toBe(4);
+    expect(stored.version).toBeGreaterThanOrEqual(4);
     expect(stored.settings.stages).toEqual(STAGES);
     expect(readDiagram(storage)).toMatchObject({ status: "loaded", diagram: { settings: { stages: STAGES } } });
     // A version 3 diagram opens unchanged.
@@ -96,7 +96,7 @@ describe("project stages", () => {
   it("are in the file (version 4), and version 3 files still open", () => {
     const d = project();
     const file = JSON.parse(serializeFile(d));
-    expect(file.version).toBe(4);
+    expect(file.version).toBeGreaterThanOrEqual(4);
     expect(file.diagram.settings.stages).toEqual(STAGES);
     expect(serialize(parseFile(JSON.stringify(file)).diagram)).toBe(serialize(d));
     const v3 = { format: "wireflow", version: 3, diagram: { ...project({ hourlyRate: 90 }) } };

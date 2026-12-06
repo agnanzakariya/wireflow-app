@@ -163,6 +163,26 @@ npm run preview        # OpenNext build + local Cloudflare Workers runtime (wran
 - Live AI test (spends real money, about $0.003 per run with Claude Haiku 5.5): `AI_LIVE=1 npx vitest run tests/unit/ai-live.test.ts`. It reads `ANTHROPIC_API_KEY` from the environment or `.env` (`AI_ENV_FILE` names another file) and never prints it.
 - There is no CI, so run the checks locally before merging: `npm run lint && npm run typecheck && npm test`, then `npx playwright test` (against `next start`) and `E2E_SERVER=preview npx playwright test` (against the OpenNext build in workerd, which is what production runs; a framework upgrade can pass the first and fail this one). For Docker changes, also `docker compose up --build` and open http://localhost:8083.
 
+## Desktop app (Electron)
+
+The same app as a desktop program. `electron/main.mjs` starts the Next.js
+standalone server on `127.0.0.1:47615` inside Electron and opens the `/app`
+editor in a window; links to other sites open in the default browser. The port
+is fixed because the editor keeps diagrams in the browser storage of its origin:
+a new port would mean an empty editor (set `WIREFLOW_PORT` to change it, knowing
+that). Only one copy runs at a time.
+
+```bash
+npm run desktop:build   # next build + service worker + dist/desktop-server
+npm run desktop         # run it in Electron
+npm run desktop:dist    # installer in dist/release (Windows: NSIS .exe)
+```
+
+For development, run `npm run dev` and then `npm run desktop:dev`, which opens
+the dev server on :3000 in Electron instead of starting its own server.
+Installers are built for the platform you build on (macOS `.dmg` on a Mac,
+Linux AppImage on Linux) and are not code-signed.
+
 ## Environment variables
 
 All optional; `.env.example` lists them, with the analytics values wireflow.co used. They are read at build time (the pages are prerendered), so set them in the build environment (or as Docker build args), not only as Worker vars.

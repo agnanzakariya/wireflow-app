@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import "@xyflow/react/dist/style.css";
 import "./editor.css";
-import { graphicById, type Graphic } from "@/lib/graphics";
+import { graphicById } from "@/lib/graphics";
 import {
   Background,
   BackgroundVariant,
+  ConnectionMode,
   Controls,
   MiniMap,
   MarkerType,
@@ -14,8 +15,17 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from "@xyflow/react";
-import { DiagramFileError, FILE_NAME, MAX_FILE_BYTES, parseFile, serializeFile, type Opened } from "@/lib/diagram/file";
-import { cardSize, CARD_WIDTH, isCard, isGroup, isNote, NOTE_SIZE, OWN_IMAGE, STORAGE_KEY, type Diagram } from "@/lib/diagram/model";
+import { DiagramFileError, FILE_NAME, MAX_FILE_BYTES, parseFile, PROJECT_FILE_NAME, serializeFile, type Opened } from "@/lib/diagram/file";
+import {
+  deleteGalleryItem,
+  loadGallery,
+  MAX_GALLERY_ITEMS,
+  newGalleryId,
+  putGalleryItems,
+  replaceGallery,
+  type GalleryItem,
+} from "@/lib/gallery";
+import { cardSize, CARD_WIDTH, DEFAULT_SOURCE_HANDLE, DEFAULT_TARGET_HANDLE, isCard, isGroup, isNote, OWN_IMAGE, STORAGE_KEY, type Diagram } from "@/lib/diagram/model";
 import type { Dropped } from "@/lib/diagram/rules";
 import { createDiagramStore, type DiagramStore } from "@/lib/diagram/store";
 import { readDiagram, readHistory, writeDiagram, writeHistory } from "@/lib/diagram/storage";
@@ -30,6 +40,7 @@ import {
   FolderOpen,
   Group,
   ImageDown,
+  Save,
   SendToBack,
   Sparkles,
   SquareDashedMousePointer,
@@ -41,15 +52,16 @@ import ConfirmDialog from "./confirm-dialog";
 import EdgePanel from "./edge-panel";
 import EstimatePanel from "./estimate-panel";
 import FlowNodeComp from "./flow-node";
-import GraphicsPanel, { DRAG_ADD, DRAG_CARD, type Addable } from "./graphics-panel";
 import GroupNodeComp from "./group-node";
 import GroupPanel from "./group-panel";
 import { download, renderImage, type ImageFormat } from "./export-image";
+import MediaPanel, { DRAG_MEDIA } from "./media-panel";
 import Menu from "./menu";
 import NoteNodeComp from "./note-node";
 import NotePanel from "./note-panel";
 import Notices, { notice, type Notice } from "./notices";
-import { IMAGE_ACCEPT, IMAGE_TYPES, ImageError, megabytes, prepareImage, STORAGE_CHARS, storageUse } from "./own-image";
+import { IMAGE_TYPES, ImageError, megabytes, prepareImage, STORAGE_CHARS, storageUse, type PreparedImage } from "./own-image";
+import { canPickFiles, pickProject, saveProject, type ProjectHandle } from "./project-file";
 import SelectionChip from "./selection-chip";
 import ShortcutsPanel from "./shortcuts-panel";
 import { StoreContext, useStoreState } from "./store-context";
@@ -254,6 +266,12 @@ function EditorInner({ loaded }: { loaded: Start }) {
     () =>
       edges.map((e) => ({
         ...e,
+        // An edge without handle names joins bottom to top (model.ts).
+        sourceHandle: e.sourceHandle ?? DEFAULT_SOURCE_HANDLE,
+        targetHandle: e.targetHandle ?? DEFAULT_TARGET_HANDLE,
+        // A connection from or to a link point is drawn over the cards, so the
+        // line shows from the point on the picture (React Flow draws edges under nodes).
+        ...((e.sourceHandle?.startsWith("p-") || e.targetHandle?.startsWith("p-")) && { zIndex: 1001 }),
         ...(e.style?.stroke && { className: "colored" }),
         ...(e.label && {
           labelStyle: { fill: "#6b6875", fontSize: 11, fontWeight: 600 },
@@ -269,33 +287,64 @@ function EditorInner({ loaded }: { loaded: Start }) {
   const say = useCallback((n: Notice) => setNotices((ns) => [...ns.slice(-3), n]), []);
   const ai = useAiPanel();
 
-  const addGraphic = useCallback(
-    (g: Graphic, at?: { x: number; y: number }) => {
-      const pos =
-        at ??
-        screenToFlowPosition({ x: window.innerWidth / 2 - 120, y: window.innerHeight / 2 });
-      // stagger repeated adds so cards don't land on top of each other; a card
-      // dropped at a point (mouse or finger) lands where it was dropped
-      const step = at ? 0 : store.getState().nodes.length % 5;
-      const offset = { x: step * 260, y: (step % 2) * 60 };
-      store.addCard(g, { x: pos.x + offset.x, y: pos.y + offset.y });
+  // The project's gallery (lib/gallery.ts): every uploaded image, kept in
+  // IndexedDB and saved with the project. galleryRef is the latest list for
+  // callbacks that run between renders (several files added at once).
+  const [gallery, setGallery] = useState<GalleryItem[]>([]);
+  const galleryRef = useRef<GalleryItem[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const showGallery = useCallback((items: GalleryItem[]) => {
+    galleryRef.current = items;
+    setGallery(items);
+  }, []);
+  useEffect(() => {
+    loadGallery()
+      .then(showGallery)
+      .catch(() => say(notice("Couldn't read the project gallery from this browser's storage.", "error")));
+  }, [showGallery, say]);
+
+  /** Keep a prepared image in the gallery (once: the same picture is reused). */
+  const remember = useCallback(
+    async (image: PreparedImage): Promise<GalleryItem | null> => {
+      const same = galleryRef.current.find((i) => i.src === image.src);
+      if (same) return same;
+      if (galleryRef.current.length >= MAX_GALLERY_ITEMS) {
+        say(notice(`The gallery is full (${MAX_GALLERY_ITEMS} files). Remove some to upload more.`, "error"));
+        return null;
+      }
+      const item: GalleryItem = { id: newGalleryId(), name: image.label, src: image.src, ratio: image.ratio, addedAt: Date.now() };
+      showGallery([...galleryRef.current, item]);
+      try {
+        await putGalleryItems([item]);
+      } catch {
+        say(notice(`${item.name} is in the gallery until you reload: this browser didn't keep it. Save the project to keep it.`, "error"));
+      }
+      return item;
     },
-    [store, screenToFlowPosition]
+    [say, showGallery]
   );
 
-  // The user's own image as a card (#86, #69): scaled down and kept in this
-  // browser's storage, so it is refused when that would be (nearly) full, and
-  // the user is warned when it is getting full. `point` is where it was dropped.
-  const imageInput = useRef<HTMLInputElement>(null);
+  const removeFromGallery = useCallback(
+    (item: GalleryItem) => {
+      showGallery(galleryRef.current.filter((i) => i.id !== item.id));
+      deleteGalleryItem(item.id).catch(() => {});
+      say(notice(`Removed ${item.name} from the gallery. Cards that show it stay on the canvas.`));
+    },
+    [say, showGallery]
+  );
+
+  // An image as a card (#86, #69): its data URL is kept in this browser's
+  // storage with the diagram, so it is refused when that would be (nearly)
+  // full, and the user is warned when it is getting full. `point` is the screen
+  // point it was dropped at; without one it goes near the middle of the canvas.
   const canvas = useRef<HTMLDivElement>(null);
-  // The middle of the canvas on screen: beside the templates panel, which on a
+  // The middle of the canvas on screen: beside the gallery panel, which on a
   // phone takes most of the window's width.
   const canvasMiddle = useCallback(() => {
     const r = canvas.current?.getBoundingClientRect();
     return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
   }, []);
-  // A clicked note or image is staggered the way addGraphic staggers clicked
-  // templates, so repeated adds don't land on each other or on the last card.
+  // A clicked image is staggered, so repeated adds don't land on each other or on the last card.
   const staggered = useCallback(
     (pos: { x: number; y: number }) => {
       const step = store.getState().nodes.length % 5;
@@ -303,18 +352,10 @@ function EditorInner({ loaded }: { loaded: Start }) {
     },
     [store]
   );
-  const addImageFile = useCallback(
-    async (file: File, point?: { x: number; y: number }) => {
+  const placeImage = useCallback(
+    (image: { src: string; ratio: number; name: string }, point?: { x: number; y: number }) => {
       if (lock.readOnly) {
-        say(notice(`Couldn't add ${file.name}: this tab doesn't save (see the message above).`, "error"));
-        return;
-      }
-      let image;
-      try {
-        image = await prepareImage(file);
-      } catch (err) {
-        const reason = err instanceof ImageError ? err.message : "It couldn't be read as an image.";
-        say(notice(`Couldn't add ${file.name}. ${reason}`, "error"));
+        say(notice(`Couldn't add ${image.name}: this tab doesn't save (see the message above).`, "error"));
         return;
       }
       const local = browserStorage("localStorage");
@@ -322,7 +363,7 @@ function EditorInner({ loaded }: { loaded: Start }) {
       if (used + image.src.length > STORAGE_CHARS * 0.95) {
         say(
           notice(
-            `Couldn't add ${file.name}: this browser's storage for Wireflow is nearly full (${megabytes(used)} of about ${megabytes(STORAGE_CHARS)} MB). Remove an image you don't need, or use Export JSON to keep a copy and start a new diagram.`,
+            `Couldn't add ${image.name}: this browser's storage for Wireflow is nearly full (${megabytes(used)} of about ${megabytes(STORAGE_CHARS)} MB). Remove an image card you don't need, or save the project and start a new diagram.`,
             "error"
           )
         );
@@ -331,17 +372,17 @@ function EditorInner({ loaded }: { loaded: Start }) {
       const { height } = cardSize({ graphicId: OWN_IMAGE, ratio: image.ratio });
       const centre = screenToFlowPosition(point ?? canvasMiddle());
       const at = { x: centre.x - CARD_WIDTH / 2, y: centre.y - height / 2 };
-      store.addImage(image.src, image.ratio, image.label, point ? at : staggered(at));
+      store.addImage(image.src, image.ratio, image.name, point ? at : staggered(at));
       if (store.getState().saveFailed) {
         store.undo();
-        say(notice(`Couldn't add ${file.name}: this browser's storage is full, so the diagram is unchanged.`, "error"));
+        say(notice(`Couldn't add ${image.name}: this browser's storage is full, so the diagram is unchanged.`, "error"));
         return;
       }
       const now = local ? storageUse(local) : 0;
       if (now > STORAGE_CHARS * 0.8) {
         say(
           notice(
-            `Wireflow now uses ${megabytes(now)} of the about ${megabytes(STORAGE_CHARS)} MB this browser keeps for it, mostly for images. Use Export JSON to keep a copy: once it is full, changes are no longer saved here.`
+            `Wireflow now uses ${megabytes(now)} of the about ${megabytes(STORAGE_CHARS)} MB this browser keeps for the diagram, mostly for images. Save the project to keep a copy: once it is full, changes are no longer kept here.`
           )
         );
       }
@@ -349,17 +390,54 @@ function EditorInner({ loaded }: { loaded: Start }) {
     [store, lock, say, screenToFlowPosition, canvasMiddle, staggered]
   );
 
-  // What a sidebar tile adds: a template card, a note (#83), or the user's own
-  // image (#86, which asks for the file first). `at` is the top-left corner
-  // where it was dropped; a click adds it near the middle of the canvas.
-  const addItem = useCallback(
-    (item: Addable, at?: { x: number; y: number }) => {
-      if (item === "image") return imageInput.current?.click();
-      if (item !== "note") return addGraphic(item, at);
-      const middle = screenToFlowPosition(canvasMiddle());
-      store.addNote(at ?? staggered({ x: middle.x - NOTE_SIZE.width / 2, y: middle.y - NOTE_SIZE.height / 2 }));
+  const readImage = useCallback(
+    async (file: File): Promise<PreparedImage | null> => {
+      if (!IMAGE_TYPES.includes(file.type)) {
+        say(notice(`Skipped ${file.name}: the gallery takes PNG, JPEG, WebP or GIF images.`, "error"));
+        return null;
+      }
+      try {
+        return await prepareImage(file);
+      } catch (err) {
+        const reason = err instanceof ImageError ? err.message : "It couldn't be read as an image.";
+        say(notice(`Couldn't upload ${file.name}. ${reason}`, "error"));
+        return null;
+      }
     },
-    [store, addGraphic, screenToFlowPosition, canvasMiddle, staggered]
+    [say]
+  );
+
+  // Upload: every file joins the gallery (not the canvas).
+  const uploadFiles = useCallback(
+    async (files: File[]) => {
+      setUploading(true);
+      let added = 0;
+      try {
+        for (const file of files) {
+          const image = await readImage(file);
+          if (image && (await remember(image))) added++;
+        }
+      } finally {
+        setUploading(false);
+      }
+      if (added) say(notice(`Added ${plural(added, "file", "files")} to the gallery.`));
+    },
+    [readImage, remember, say]
+  );
+
+  // An image file dropped on the canvas joins the gallery and becomes a card where it lands.
+  const addImageFile = useCallback(
+    async (file: File, point: { x: number; y: number }) => {
+      const image = await readImage(file);
+      const item = image && (await remember(image));
+      if (item) placeImage({ src: item.src, ratio: item.ratio, name: item.name }, point);
+    },
+    [readImage, remember, placeImage]
+  );
+
+  const addGalleryItem = useCallback(
+    (item: GalleryItem, point?: { x: number; y: number }) => placeImage({ src: item.src, ratio: item.ratio, name: item.name }, point),
+    [placeImage]
   );
 
   useEffect(() => {
@@ -484,37 +562,34 @@ function EditorInner({ loaded }: { loaded: Start }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [store, zoomIn, zoomOut, zoomTo]);
 
-  // A template dragged with a finger from the sidebar, dropped on the canvas.
-  // Dropped items are centred where they land (a card at about its centre).
-  const dropAt = useCallback(
-    (item: Addable, point: { x: number; y: number }) => {
-      const pos = screenToFlowPosition(point);
-      const half = item === "note" ? { x: NOTE_SIZE.width / 2, y: NOTE_SIZE.height / 2 } : { x: 120, y: 100 };
-      addItem(item, { x: pos.x - half.x, y: pos.y - half.y });
-    },
-    [addItem, screenToFlowPosition]
-  );
+  // A gallery tile dragged with a finger, dropped on the canvas.
   const touchDrop = useCallback(
-    (item: Addable, point: { x: number; y: number }) => {
+    (item: GalleryItem, point: { x: number; y: number }) => {
       const r = canvas.current?.getBoundingClientRect();
       if (!r || point.x < r.left || point.x > r.right || point.y < r.top || point.y > r.bottom) return;
-      dropAt(item, point);
+      addGalleryItem(item, point);
     },
-    [dropAt]
+    [addGalleryItem]
   );
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
-      // An image file dragged in from the computer becomes a card where it lands.
-      const file = [...event.dataTransfer.files].find((f) => IMAGE_TYPES.includes(f.type));
-      if (file) return void addImageFile(file, { x: event.clientX, y: event.clientY });
-      const id = event.dataTransfer.getData(DRAG_CARD);
-      const extra = event.dataTransfer.getData(DRAG_ADD);
-      const item: Addable | undefined = extra === "note" ? extra : id ? graphicById(id) : undefined;
-      if (item) dropAt(item, { x: event.clientX, y: event.clientY });
+      // Image files dragged in from the computer join the gallery and become cards where they land.
+      const files = [...event.dataTransfer.files].filter((f) => IMAGE_TYPES.includes(f.type));
+      if (files.length) {
+        void (async () => {
+          for (const [i, file] of files.entries()) {
+            await addImageFile(file, { x: event.clientX + i * 30, y: event.clientY + i * 30 });
+          }
+        })();
+        return;
+      }
+      const id = event.dataTransfer.getData(DRAG_MEDIA);
+      const item = id && galleryRef.current.find((i) => i.id === id);
+      if (item) addGalleryItem(item, { x: event.clientX, y: event.clientY });
     },
-    [dropAt, addImageFile]
+    [addImageFile, addGalleryItem]
   );
 
   // The earlier editor's toolbar commands (gg-editor's 14): undo and redo and
@@ -562,7 +637,7 @@ function EditorInner({ loaded }: { loaded: Start }) {
         download(image.url, `wireflow.${format}`);
         say(notice(`Exported wireflow.${format} (${image.width} × ${image.height} px).`));
       } catch {
-        say(notice("Couldn't export the image. Try again, or save the diagram with Export JSON.", "error"));
+        say(notice("Couldn't export the image. Try again, or save the project.", "error"));
       } finally {
         delete canvas.current?.dataset.exporting;
         setExporting(false);
@@ -583,13 +658,51 @@ function EditorInner({ loaded }: { loaded: Start }) {
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }, [store]);
 
+  // Save (header, Ctrl+S): the diagram and the gallery in one project file
+  // (project-file.ts). After the first Save, or after opening a file, later
+  // Saves write that file again; Ctrl+Shift+S asks where to save.
+  const [project, setProject] = useState<{ name: string; handle: ProjectHandle | null } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = useCallback(
+    async (saveAs = false) => {
+      if (saving) return;
+      setSaving(true);
+      try {
+        const result = await saveProject(serializeFile(store.diagram(), galleryRef.current), {
+          handle: project?.handle ?? null,
+          saveAs,
+          suggestedName: project?.name ?? PROJECT_FILE_NAME,
+        });
+        if (!result) return;
+        setProject(result);
+        say(notice(result.handle ? `Saved ${result.name}.` : `Downloaded ${result.name}.`));
+      } catch {
+        say(notice("Couldn't save the project. Try again, or pick another place with Save as (Ctrl + Shift + S).", "error"));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [store, project, saving, say]
+  );
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "s") return;
+      e.preventDefault();
+      void save(e.shiftKey);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [save]);
+
   // Open file: check the file, ask before replacing a diagram, then replace it
   // as one undo step. If the browser can't store it, the current diagram stays.
+  // A project file's gallery replaces the gallery.
   const fileInput = useRef<HTMLInputElement>(null);
-  const [pendingOpen, setPendingOpen] = useState<({ name: string } & Opened) | null>(null);
+  type Pending = { name: string; handle: ProjectHandle | null } & Opened;
+  const [pendingOpen, setPendingOpen] = useState<Pending | null>(null);
 
   const replaceWith = useCallback(
-    ({ name, diagram, dropped }: { name: string } & Opened) => {
+    ({ name, handle, diagram, dropped, gallery: opened }: Pending) => {
       setPendingOpen(null);
       if (lock.readOnly) {
         say(notice(`Couldn't open ${name}: this tab doesn't save (see the message above). Reload the page, then open the file.`, "error"));
@@ -599,33 +712,50 @@ function EditorInner({ loaded }: { loaded: Start }) {
         say(notice(`Couldn't open ${name}. It's too big to keep in this browser's storage, so your diagram is unchanged.`, "error"));
         return;
       }
+      if (opened) {
+        showGallery(opened.items);
+        replaceGallery(opened.items).catch(() =>
+          say(notice("The gallery from this file couldn't be kept in this browser's storage. Save the project to keep it.", "error"))
+        );
+      }
+      setProject({ name, handle });
       setNotices((ns) => [
         ...ns.slice(-2),
-        notice(`Opened ${name}.`),
+        notice(`Opened ${name}${opened ? ` with ${plural(opened.items.length, "file", "files")} in the gallery` : ""}.`),
+        ...(opened?.skipped ? [notice(`Left out ${plural(opened.skipped, "gallery file", "gallery files")} that Wireflow couldn't read.`, "error")] : []),
         ...droppedNotices(dropped),
       ]);
       setTimeout(() => fitView({ padding: 0.2, duration: 250 }), 60);
     },
-    [store, lock, say, fitView]
+    [store, lock, say, fitView, showGallery]
   );
 
   const openFile = useCallback(
-    async (file: File) => {
-      let parsed;
+    async (file: File, handle: ProjectHandle | null = null) => {
+      let parsed: Pending;
       try {
-        if (file.size > MAX_FILE_BYTES) throw new DiagramFileError("It's too big to be a Wireflow diagram.");
-        parsed = { name: file.name, ...parseFile(await file.text()) };
+        if (file.size > MAX_FILE_BYTES) throw new DiagramFileError("It's too big to be a Wireflow project.");
+        parsed = { name: file.name, handle, ...parseFile(await file.text()) };
       } catch (err) {
         const reason = err instanceof DiagramFileError ? err.message : "It couldn't be read.";
         say(notice(`Couldn't open ${file.name}. ${reason}`, "error"));
         return;
       }
-      if (store.getState().nodes.length) setPendingOpen(parsed);
+      if (store.getState().nodes.length || (parsed.gallery && galleryRef.current.length)) setPendingOpen(parsed);
       else replaceWith(parsed);
     },
     [store, say, replaceWith]
   );
-  const chooseFile = useCallback(() => fileInput.current?.click(), []);
+  // With the File System Access API the opened file is remembered, so Save writes it again.
+  const chooseFile = useCallback(async () => {
+    if (!canPickFiles()) return fileInput.current?.click();
+    try {
+      const picked = await pickProject();
+      if (picked) await openFile(picked.file, picked.handle);
+    } catch {
+      fileInput.current?.click();
+    }
+  }, [openFile]);
 
   const clearCanvas = useCallback(() => {
     if (store.getState().nodes.length === 0) return;
@@ -649,6 +779,11 @@ function EditorInner({ loaded }: { loaded: Start }) {
           <span className="text-xs text-ink-soft">
             {nodes.length} cards &middot; {edges.length} connections
           </span>
+          {project && (
+            <span className="hidden max-w-48 truncate text-xs font-semibold text-ink md:block" title={`Project file: ${project.name}`}>
+              {project.name}
+            </span>
+          )}
           {estimateText && (
             <button
               onClick={() => setEstimateOpen((open) => !open)}
@@ -683,30 +818,18 @@ function EditorInner({ loaded }: { loaded: Start }) {
             AI
           </button>
           <button
-            onClick={chooseFile}
-            title="Open a wireflow.json file"
+            onClick={() => void chooseFile()}
+            title="Open a Wireflow project or wireflow.json file"
             className="hidden rounded-md px-3.5 py-1.5 text-xs font-bold uppercase tracking-wide text-wire-blue ring-1 ring-wire-blue/40 transition hover:bg-wire-lavender sm:block"
           >
             Open file
           </button>
           <input
-            ref={imageInput}
-            type="file"
-            accept={IMAGE_ACCEPT}
-            hidden
-            aria-label="Image to add as a card"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (file) void addImageFile(file);
-            }}
-          />
-          <input
             ref={fileInput}
             type="file"
             accept=".json,application/json"
             hidden
-            aria-label="Diagram file to open"
+            aria-label="Project file to open"
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = "";
@@ -734,7 +857,8 @@ function EditorInner({ loaded }: { loaded: Start }) {
                   icon: <Sparkles size={14} aria-hidden />,
                   onSelect: () => void ai.toggle(),
                 },
-                { label: "Open file", icon: <FolderOpen size={14} aria-hidden />, onSelect: chooseFile },
+                { label: "Open file", icon: <FolderOpen size={14} aria-hidden />, onSelect: () => void chooseFile() },
+                { label: "Save as…", icon: <Save size={14} aria-hidden />, onSelect: () => void save(true) },
                 ...(estimateText
                   ? [
                       {
@@ -748,17 +872,26 @@ function EditorInner({ loaded }: { loaded: Start }) {
             />
           </span>
           <button
-            onClick={exportJson}
-            title="Save the diagram as wireflow.json"
-            className="rounded-md bg-wire-blue px-3.5 py-1.5 text-xs font-bold uppercase tracking-wide text-white transition hover:bg-wire-blue-dark"
+            onClick={() => void save()}
+            disabled={saving}
+            title={`Save the project with its gallery${project?.handle ? ` to ${project.name}` : ""} (Ctrl + S; Save as: Ctrl + Shift + S)`}
+            className="flex items-center gap-1.5 rounded-md bg-wire-blue px-3.5 py-1.5 text-xs font-bold uppercase tracking-wide text-white transition hover:bg-wire-blue-dark disabled:opacity-60"
           >
-            Export JSON
+            <Save size={14} aria-hidden />
+            {saving ? "Saving…" : "Save"}
           </button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <GraphicsPanel onAddCard={(item) => addItem(item)} onTouchDrop={touchDrop} />
+        <MediaPanel
+          items={gallery}
+          busy={uploading}
+          onUpload={(files) => void uploadFiles(files)}
+          onAdd={(item) => addGalleryItem(item)}
+          onRemove={removeFromGallery}
+          onTouchDrop={touchDrop}
+        />
         <div
           ref={canvas}
           // Focusable from script only, so focus has somewhere to go when a
@@ -768,7 +901,7 @@ function EditorInner({ loaded }: { loaded: Start }) {
           onDrop={onDrop}
           onDragOver={(e) => {
             e.preventDefault();
-            e.dataTransfer.dropEffect = e.dataTransfer.types.includes("Files") ? "copy" : "move";
+            e.dataTransfer.dropEffect = "copy";
           }}
         >
           <ReactFlow
@@ -780,6 +913,8 @@ function EditorInner({ loaded }: { loaded: Start }) {
             onConnect={store.onConnect}
             // Only handle-to-handle connections between two cards (no loose edges).
             isValidConnection={store.isValidConnection}
+            // Every handle (the four sides, link points) can start or end a connection.
+            connectionMode={ConnectionMode.Loose}
             // Deleting goes through the store: cards and their connections are one undo step.
             deleteKeyCode={null}
             selectionOnDrag={boxSelect}
@@ -813,12 +948,14 @@ function EditorInner({ loaded }: { loaded: Start }) {
           <UpdatePrompt />
           <ConfirmDialog
             open={!!pendingOpen}
-            title="Replace the current diagram?"
+            title={pendingOpen?.gallery ? "Replace the current project?" : "Replace the current diagram?"}
             confirmLabel="Replace"
             onConfirm={() => pendingOpen && replaceWith(pendingOpen)}
             onCancel={() => setPendingOpen(null)}
           >
-            {pendingOpen?.name} will replace what is on the canvas. You can undo this.
+            {pendingOpen?.gallery
+              ? `${pendingOpen.name} will replace what is on the canvas and the files in the gallery. You can undo the change to the canvas, but not to the gallery.`
+              : `${pendingOpen?.name} will replace what is on the canvas. You can undo this.`}
           </ConfirmDialog>
 
           {/* Production's toolbar, plus the earlier editor's commands: inline on wide
@@ -849,7 +986,7 @@ function EditorInner({ loaded }: { loaded: Start }) {
               ))}
             </span>
             <span className="mx-1 h-5 w-px shrink-0 bg-wire-border" />
-            <ToolbarButton label="Open file" onClick={chooseFile} />
+            <ToolbarButton label="Open file" onClick={() => void chooseFile()} />
             <ToolbarButton label="Export JSON" onClick={exportJson} />
             <span className="hidden min-[1400px]:flex">
               <Menu
